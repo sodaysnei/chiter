@@ -1,0 +1,13 @@
+{
+  "name": "chiter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply chiter --local && wrangler dev --port 8799",
+    "test": "node --test test/*.test.js",
+    "deploy": "wrangler d1 migrations apply chiter --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.0"
+  }
+}
