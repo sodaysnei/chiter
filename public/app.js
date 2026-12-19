@@ -87,17 +87,22 @@ function fail(msg) { const bad = key; store.set('trips', store.get('trips', []).
 
 // ---------- 旅程 ----------
 function card(it) {
-  const people = it.guests.reduce((a, g) => a + g.count, 0), bills = it.bills.length;
-  const info = [people ? `${people} 人` : '', bills ? `${bills} 筆費用` : ''].filter(Boolean).join('、');
+  const n = L.headcount(it), bills = it.bills.length, all = doc.people.length > 1 && doc.people.every(p => it.guests.some(g => g.name === p));
+  const who = n ? `<small class="who"><b>${n} 人</b>${all ? '全員出席' : esc(L.guestText(it))}</small>` : '<small class="who">還沒選誰會去</small>';
   return `<li class="card s-${it.slot || 'na'}" data-id="${it.id}"><button class="grip" data-grip aria-label="拖曳 ${esc(it.name)}">${icon('grip')}</button>
-<button class="body" data-act="edit" data-id="${it.id}"><time>${esc(L.when(it))}</time><span><b>${esc(it.name)}</b>${it.place ? `<small>${esc(it.place)}</small>` : ''}${it.note ? `<small class="note">${esc(it.note)}</small>` : ''}${info ? `<small>${info}</small>` : ''}</span></button>
+<button class="body" data-act="edit" data-id="${it.id}"><time>${esc(L.when(it))}${it.time && it.end ? `<small>至 ${esc(it.end)}</small>` : ''}</time><span><b>${esc(it.name)}</b>${it.place ? `<small>${esc(it.place)}</small>` : ''}${who}${it.note ? `<small class="note">${esc(it.note)}</small>` : ''}${bills ? `<small>${bills} 筆費用</small>` : ''}</span></button>
 <a class="map" href="${esc(L.mapHref(it, doc.meta.area))}" target="_blank" rel="noopener" aria-label="在地圖看 ${esc(it.name)}">${icon('pin')}</a></li>`;
+}
+function groupBlock(g) {
+  if (g.items.length < 2) return card(g.items[0]);
+  const free = doc.people.filter(p => !g.items.some(i => i.guests.some(x => x.name === p)));
+  return `<li class="split"><h3>${esc(L.groupTitle(g))}</h3>${g.clash.length ? `<p class="clash">${esc(g.clash.join('、'))} 同時排了兩個活動</p>` : ''}<ul>${g.items.map(card).join('')}</ul>${free.length ? `<p>還沒安排：${esc(free.join('、'))}</p>` : ''}</li>`;
 }
 function dayBlock(i) {
   const items = i < 0 ? doc.items.filter(x => x.day < 0) : L.dayItems(doc, i), d = i < 0 ? null : L.dayInfo(doc.meta.start, i);
   return `<section class="day" id="d${i}" data-day="${i}"><div class="dayhead"><h2>${d ? `${d.md}<small>週${d.wd}</small>` : '想去清單'}</h2>
 ${d && items.length ? `<button class="btn small" data-act="share" data-day="${i}">${icon('share')}分享這天</button>` : ''}</div>
-<ul class="cards">${items.map(card).join('')}</ul><button class="add" data-act="add" data-day="${i}">${icon('plus')}${d ? `加到 ${d.md}` : '先放著，之後再排'}</button></section>`;
+<ul class="cards">${d ? L.groupItems(items).map(groupBlock).join('') : items.map(card).join('')}</ul><button class="add" data-act="add" data-day="${i}">${icon('plus')}${d ? `加到 ${d.md}` : '先放著，之後再排'}</button></section>`;
 }
 function plan() {
   const n = doc.meta.days, days = [...Array(n).keys(), -1];
@@ -159,11 +164,11 @@ function grow() { const t = $('#q'); if (t) { t.style.height = 'auto'; t.style.h
 const chips = (name, list, sel) => `<div class="chips" role="group">${list.map(([val, label]) => `<button type="button" data-pick="${name}" data-val="${esc(val)}" aria-pressed="${String(val) === String(sel)}">${label}</button>`).join('')}</div>`;
 const dayChoices = () => [...[...Array(doc.meta.days).keys()].map(i => { const d = L.dayInfo(doc.meta.start, i); return [i, `${d.md} ${d.wd}`]; }), [-1, '想去清單']];
 
-function newItem(day) { return { id: uid(), day, slot: '', time: '', name: '', place: '', url: '', lat: null, lng: null, note: '', guests: [], bills: [] }; }
-function openItem(it, isNew) {
-  const d = structuredClone(it);
+function newItem(day) { return { id: uid(), day, slot: '', time: '', end: '', name: '', place: '', url: '', lat: null, lng: null, note: '', guests: [], bills: [] }; }
+function openItem(it, isNew, guests) {
+  const d = { end: '', ...structuredClone(it) };
   // 新行程預設全員出席，少點幾下
-  if (isNew) d.guests = doc.people.map(name => ({ name, count: 1 }));
+  if (isNew) d.guests = guests || doc.people.map(name => ({ name, count: 1 }));
   openSheet({ type: 'item', isNew, d, orig: structuredClone(d), more: !isNew && !!(it.note || it.bills.length), files: {}, urls: [] });
   if (isNew && !incoming) $('#q').focus();
 }
@@ -172,9 +177,9 @@ const changed = () => JSON.stringify(sheet.d) !== JSON.stringify(sheet.orig);
 function linkBox() {
   const { d, link } = sheet, area = doc.meta.area;
   if (link === 'busy') return '<p class="linked">正在讀取地圖資料</p>';
-  if (d.url) return `<div class="linked"><span>${icon('pin')}${link === 'fail' ? '連結已存好，但讀不到店名，請自己填上' : d.place ? esc(d.place) : '已連結地圖'}</span><a href="${esc(d.url)}" target="_blank" rel="noopener">打開看看</a><button type="button" data-act="unlink">移除</button></div>`;
+  if (d.url) return `<div class="linked"><span>${icon('pin')}${link === 'fail' ? '連結已存好，但讀不到店名，請自己填上' : link === 'noplace' ? '已連結地圖，但查不到地址，可以自己填' : '已連結地圖'}</span><a href="${esc(d.url)}" target="_blank" rel="noopener">打開看看</a><button type="button" data-act="unlink">移除</button></div>`;
   return `<div class="finder"><a class="btn" id="find" target="_blank" rel="noopener" href="${esc(d.name ? L.mapHref(d, area) : 'https://www.google.com/maps')}">到 Google 地圖找</a>${navigator.clipboard?.readText ? '<button type="button" class="btn" data-act="paste">貼上地圖連結</button>' : ''}</div>
-<p class="hint">在 Google 地圖按「分享」、「複製連結」，回來貼在上面的欄位，店名會自動填好。只打店名也可以。</p>`;
+<p class="hint">在 Google 地圖按「分享」、「複製連結」，回來貼在上面的欄位，店名和地址會自動填好。只打店名也可以。</p>`;
 }
 function itemSheet() {
   const { d, isNew, more, saving } = sheet, all = [...new Set([...doc.people, ...d.guests.map(g => g.name)])];
@@ -182,10 +187,14 @@ function itemSheet() {
 <label>要去哪裡？<textarea id="q" name="name" rows="1" maxlength="2000" placeholder="打店名，或貼上 Google 地圖連結" autocomplete="off" enterkeyhint="done">${esc(d.name)}</textarea></label>
 <div id="link">${linkBox()}</div>
 <fieldset><legend>哪一天</legend>${chips('day', dayChoices(), d.day)}</fieldset>
-<fieldset><legend>什麼時候</legend><div class="when">${chips('slot', L.SLOTS, d.slot)}<label class="timebox">時間<input name="time" type="time" value="${d.time}"></label></div></fieldset>
-<button type="button" class="more" data-act="more" aria-expanded="${more}">${more ? '收起' : '地址、備註、出席和費用'}</button>
-${more ? `<label>地址或集合地點<input name="place" maxlength="160" value="${esc(d.place)}"></label>
-<label>備註<textarea name="note" rows="2" maxlength="500" placeholder="訂位、票券、注意事項">${esc(d.note)}</textarea></label>
+<fieldset><legend>什麼時候</legend><div class="when">${chips('slot', L.SLOTS, d.slot)}</div><div class="two times"><label>開始<input name="time" type="time" value="${d.time}"></label><label>結束（選填）<input name="end" type="time" value="${d.end}" ${d.time ? '' : 'disabled'}></label></div></fieldset>
+<label>地址或集合地點<input name="place" maxlength="160" value="${esc(d.place)}"></label>
+<fieldset><legend>誰會去${d.guests.length ? `（${L.headcount(d)} 人）` : ''}</legend>${all.length ? `<div class="chips">${all.map(n => { const g = d.guests.find(x => x.name === n); return `<button type="button" data-act="guest" data-name="${esc(n)}" aria-pressed="${!!g}">${esc(n)}</button>`; }).join('')}</div>
+${d.guests.length ? `<details class="counts"><summary>有人帶家人或朋友</summary>${d.guests.map((g, i) => `<label class="rate">${esc(g.name)} 含本人<input type="number" min="1" max="99" inputmode="numeric" data-count="${i}" value="${g.count}">人</label>`).join('')}</details>` : ''}` : ''}
+<div class="inline"><input id="newp" maxlength="30" placeholder="加入旅伴暱稱" aria-label="加入旅伴暱稱"><button type="button" class="btn" data-act="newp">加入</button></div></fieldset>
+${!isNew && d.time && d.day >= 0 ? '<button type="button" class="btn wide branch" data-act="branch">有人要去別的地方？同時段再加一個</button>' : ''}
+<button type="button" class="more" data-act="more" aria-expanded="${more}">${more ? '收起' : '備註和費用'}</button>
+${more ? `<label>備註<textarea name="note" rows="2" maxlength="500" placeholder="訂位、票券、注意事項">${esc(d.note)}</textarea></label>
 <fieldset><legend>誰會去</legend>${all.length ? `<div class="chips">${all.map(n => { const g = d.guests.find(x => x.name === n); return `<button type="button" data-act="guest" data-name="${esc(n)}" aria-pressed="${!!g}">${esc(n)}</button>`; }).join('')}</div>
 ${d.guests.length ? `<details class="counts"><summary>有人帶家人或朋友</summary>${d.guests.map((g, i) => `<label class="rate">${esc(g.name)} 含本人<input type="number" min="1" max="99" inputmode="numeric" data-count="${i}" value="${g.count}">人</label>`).join('')}</details>` : ''}` : ''}
 <div class="inline"><input id="newp" maxlength="30" placeholder="加入旅伴暱稱" aria-label="加入旅伴暱稱"><button type="button" class="btn" data-act="newp">加入</button></div></fieldset>
@@ -211,19 +220,37 @@ async function smart(text) {
   if (!f) return;
   const s = sheet, d = s.d;
   if (f.url) {
-    d.url = f.url; d.name = f.name || d.name.replace(/https?:\/\/\S+/g, '').trim(); d.lat = f.lat; d.lng = f.lng;
+    if (d.url && d.url !== f.url) d.place = ''; // 換成別的地點，舊地址不能留著
+    d.url = f.url; d.name = f.name || (L.hasLink(d.name) ? '' : d.name.trim()); d.lat = f.lat; d.lng = f.lng;
     if (f.place) d.place = f.place;
-    if (f.short) {
+    if (f.map) {
       s.link = 'busy'; drawSheet();
       const p = await lookup(f.url);
       if (sheet !== s || d.url !== f.url) return;
-      const typed = $('#q')?.value.trim(); if (typed) d.name = typed;
-      if (p) { d.name ||= p.name; d.place ||= p.place; d.lat = p.lat; d.lng = p.lng; }
+      if (p) fill(d, p);
     }
-    s.link = d.name ? 'ok' : 'fail';
+    s.link = !d.name ? 'fail' : f.map && !d.place ? 'noplace' : 'ok';
   } else d.name = f.name;
   drawSheet();
   if (!d.name) $('#q').focus();
+}
+// 只補空著的欄位，自己打的不覆蓋
+function fill(d, p) { d.name ||= p.name; d.place ||= p.place; if (p.lat !== null) { d.lat = p.lat; d.lng = p.lng; } }
+// 先前存進來、沒抓到店名或地址的連結，打開旅程時自動補上
+const tried = new Set();
+async function backfill() {
+  const k = key;
+  for (const it of [...doc.items]) {
+    const bad = L.hasLink(it.name) && !/\s/.test(it.name.trim());
+    if (tried.has(it.id) || !(bad || (it.url && it.lat === null && !it.place))) continue;
+    tried.add(it.id);
+    const url = it.url || L.parsePaste(it.name)[0]?.url, p = url && L.isMapHost(new URL(url).hostname) && await lookup(url);
+    if (key !== k) return;
+    const now = doc.items.find(i => i.id === it.id);
+    if (!p || !now || now.url !== it.url || now.name !== it.name || sheet?.d?.id === it.id) continue;
+    const set = { ...(!it.url && { url }), ...(bad && p.name && { name: p.name }), ...(!now.place && p.place && { place: p.place }), ...(p.lat !== null && { lat: p.lat, lng: p.lng }) };
+    if (Object.keys(set).length) try { await save([{ t: 'put', id: it.id, set }]); } catch { /* 下次打開再補 */ }
+  }
 }
 async function lookup(url) { try { return (await post('/api/resolve', { url })).place; } catch { return null; } }
 function bulkSheet() {
@@ -235,7 +262,7 @@ async function saveBulk() {
   const s = sheet, guests = doc.people.map(name => ({ name, count: 1 }));
   s.saving = true; drawSheet();
   const list = s.list.filter(x => x.on);
-  await Promise.all(list.filter(f => f.short && !f.name).map(async f => { const p = await lookup(f.url); if (p) Object.assign(f, p); }));
+  await Promise.all(list.filter(f => f.map && !(f.name && f.place)).map(async f => { const p = await lookup(f.url); if (p) fill(f, p); }));
   const ids = list.map(uid);
   const ok = await act(list.map((f, i) => ({ t: 'put', id: ids[i], create: true, set: { name: f.name || '地圖上的地點', place: f.place, url: f.url, lat: f.lat, lng: f.lng, day: s.day, guests } })), `已加入 ${list.length} 個地點`, ids.map(id => ({ t: 'del', id })));
   if (sheet !== s) return;
@@ -257,6 +284,9 @@ async function saveItem(again) {
   const s = sheet, { d, orig, isNew } = s;
   if (s.saving) return;
   if (s.link === 'busy') return toast('正在讀取地圖資料，請稍等');
+  if (L.hasLink(d.name)) { await smart(d.name); if (sheet !== s || !d.name) return; }
+  if (!d.time) d.end = '';
+  if (L.badEnd(d)) return toast('結束時間要比開始晚');
   d.name = d.name.trim().slice(0, 100);
   if (!d.name) { toast('請填要去哪裡'); return $('#q').focus(); }
   for (const b of d.bills) if (!b.payer || !(b.amount > 0)) { toast('費用要選付款人並填金額'); return; }
@@ -265,7 +295,7 @@ async function saveItem(again) {
   try {
     for (const b of d.bills) if (s.files[b.id]) { b.photo = (await call('/api/photos', { method: 'POST', body: s.files[b.id].blob })).id; URL.revokeObjectURL(s.files[b.id].url); delete s.files[b.id]; }
     const set = {}, ops = [];
-    for (const k of ['name', 'place', 'note', 'url', 'time', 'slot', 'lat', 'lng', 'day', 'guests']) if (isNew || JSON.stringify(d[k]) !== JSON.stringify(orig[k])) set[k] = d[k];
+    for (const k of ['name', 'place', 'note', 'url', 'time', 'end', 'slot', 'lat', 'lng', 'day', 'guests']) if (isNew || JSON.stringify(d[k]) !== JSON.stringify(orig[k])) set[k] = d[k];
     const put = { t: 'put', id: d.id, set, ...(isNew && { create: true }) };
     if (isNew || 'time' in set || 'day' in set || 'slot' in set) put.before = L.beforeId(doc.items, d);
     if (Object.keys(set).length) ops.push(put);
@@ -284,15 +314,15 @@ const metaSheet = () => frame('修改旅程', `<form id="metaform" class="sheetb
 // ---------- 分享 ----------
 const shareButtons = () => `<button type="button" class="btn line" data-act="to" data-to="line">傳到 LINE</button><button type="button" class="btn" data-act="to" data-to="wa">傳到 WhatsApp</button><button type="button" class="btn" data-act="to" data-to="copy">複製連結</button>`;
 async function openShare(day) {
-  const s = { type: 'share', day, notes: false, state: 'busy', urls: [] };
+  const s = { type: 'share', day, notes: false, names: false, state: 'busy', urls: [] };
   openSheet(s); await makeShare(s);
 }
 async function makeShare(s) {
   s.state = 'busy'; drawSheet();
   try {
-    const [card, long] = await Promise.all([drawCard(doc, s.day), drawLong(doc, s.day, s.notes)]);
+    const [card, long] = await Promise.all([drawCard(doc, s.day), drawLong(doc, s.day, +s.notes + 2 * s.names)]);
     const head = new Uint8Array(4); new DataView(head.buffer).setUint32(0, card.size);
-    const r = await call(`/api/share?day=${s.day}&notes=${+s.notes}`, { method: 'POST', body: new Blob([head, card, long]) });
+    const r = await call(`/api/share?day=${s.day}&notes=${+s.notes + 2 * s.names}`, { method: 'POST', body: new Blob([head, card, long]) });
     Object.assign(s, { state: 'ok', token: r.token, ver: r.ver, long });
   } catch (e) { s.state = 'fail'; s.error = e.message; }
   if (sheet === s) drawSheet();
@@ -307,7 +337,8 @@ function shareSheet() {
 <a class="preview" href="${base}" target="_blank" rel="noopener"><img src="${base}/card.jpg?v=${s.ver}" width="1200" height="630" alt="訊息預覽圖"><b>${esc(shareTitle(s.day))}</b><small>${esc(L.dayText(items).slice(0, 70))}</small></a>
 <div class="sharebtns" data-kind="day">${shareButtons()}</div>
 <label class="check"><input type="checkbox" id="withnotes" ${s.notes ? 'checked' : ''}>連備註一起分享</label>
-<p class="hint">對方只能看這一天，不能修改，也看不到費用和旅伴名單。</p>
+<label class="check"><input type="checkbox" id="withnames" ${s.names ? 'checked' : ''}>顯示每個活動誰會去</label>
+<p class="hint">對方只能看這一天，不能修改，也看不到費用。${s.names ? '' : '出席只顯示人數，不顯示名字。'}</p>
 <details class="save"><summary>存成圖片</summary><p>${file && navigator.canShare?.({ files: [file] }) ? '<button type="button" class="btn" data-act="saveimg">儲存或轉傳圖片</button>' : '長按圖片就能儲存或轉傳。'}</p><img src="${base}/day.jpg?v=${s.ver}" alt="當日行程圖"></details>
 <button type="button" class="danger" data-act="unshare">停止分享這天</button></div>`);
 }
@@ -338,12 +369,18 @@ const ACT = {
   reshare() { makeShare(sheet); },
   close: tryClose,
   veil(e, b) { if (e.target === b) tryClose(); },
+  branch() {
+    if (changed()) return toast('先儲存這個行程，再加同時段的活動');
+    const { d } = sheet, busyNames = doc.items.filter(i => i.day === d.day && i.time && L.groupItems([d, i]).length === 1).flatMap(i => i.guests.map(g => g.name));
+    const rest = doc.people.filter(p => !busyNames.includes(p) && !d.guests.some(g => g.name === p)).map(name => ({ name, count: 1 }));
+    openItem({ ...newItem(d.day), slot: d.slot, time: d.time, end: d.end }, true, rest);
+  },
   more() { sheet.more = !sheet.more; drawSheet(); },
   unlink() { Object.assign(sheet.d, { url: '', lat: null, lng: null }); sheet.link = ''; drawSheet(); },
   async paste() {
     let t = ''; try { t = await navigator.clipboard.readText(); } catch { /* 使用者沒允許 */ }
     if (!t.trim()) { toast('請長按上面的欄位，選「貼上」'); return $('#q')?.focus(); }
-    if (!/https?:\/\//.test(t)) return toast('剪貼簿裡沒有地圖連結');
+    if (!L.hasLink(t)) return toast('剪貼簿裡沒有地圖連結');
     if (sheet?.type === 'item') smart(t);
   },
   guest(_, b) { const d = sheet.d, n = b.dataset.name; d.guests = d.guests.some(g => g.name === n) ? d.guests.filter(g => g.name !== n) : [...d.guests, { name: n, count: 1 }]; drawSheet(); },
@@ -370,7 +407,7 @@ document.addEventListener('click', e => {
   const p = e.target.closest('[data-pick]');
   if (p) {
     const n = p.dataset.pick, val = p.dataset.val;
-    if (n === 'bulkday') sheet.day = +val; else if (n === 'day') sheet.d.day = +val; else { sheet.d.slot = val; if (sheet.d.time && L.slotOfTime(sheet.d.time) !== val) sheet.d.time = ''; }
+    if (n === 'bulkday') sheet.day = +val; else if (n === 'day') sheet.d.day = +val; else { sheet.d.slot = val; if (sheet.d.time && L.slotOfTime(sheet.d.time) !== val) sheet.d.time = sheet.d.end = ''; }
     return drawSheet();
   }
   const b = e.target.closest('[data-act]');
@@ -381,7 +418,7 @@ document.addEventListener('input', e => {
   if (t.dataset.found !== undefined) { sheet.list[+t.dataset.found].on = t.checked; return drawSheet(); }
   if (!d) return;
   if (t.id === 'q') {
-    if (!e.isComposing && (/https?:\/\/\S{6,}/.test(t.value) || /\n\s*\S/.test(t.value))) return smart(t.value);
+    if (!e.isComposing && (L.hasLink(t.value) || /\n\s*\S/.test(t.value))) return smart(t.value);
     d.name = t.value.replace(/\n/g, ' '); grow();
     const f = $('#find'); if (f) f.href = d.name.trim() ? L.mapHref(d, doc.meta.area) : 'https://www.google.com/maps';
   } else if (t.name === 'place' || t.name === 'note') d[t.name] = t.value;
@@ -391,7 +428,9 @@ document.addEventListener('input', e => {
 function refreshSplits() { const n = sheet.d.guests.reduce((a, g) => a + g.count, 0); document.querySelectorAll('[data-split]').forEach(p => { p.innerHTML = splitText(sheet.d.bills[+p.dataset.split], n); }); }
 document.addEventListener('change', async e => {
   const t = e.target;
-  if (t.name === 'time' && sheet?.d) { sheet.d.time = t.value; if (t.value) sheet.d.slot = L.slotOfTime(t.value); drawSheet(); }
+  if (t.name === 'time' && sheet?.d) { sheet.d.time = t.value; if (t.value) sheet.d.slot = L.slotOfTime(t.value); else sheet.d.end = ''; drawSheet(); }
+  else if (t.name === 'end' && sheet?.d) sheet.d.end = t.value;
+  else if (t.id === 'withnames') { sheet.names = t.checked; makeShare(sheet); }
   else if (t.id === 'withnotes') { sheet.notes = t.checked; makeShare(sheet); }
   else if (t.dataset.file !== undefined && t.files[0]) {
     const s = sheet, b = s.d.bills[+t.dataset.file];
@@ -459,6 +498,7 @@ async function route() {
   if (!/^[a-f0-9]{40}$/.test(k)) return home('連結不完整，請向旅伴要一次完整連結。');
   key = k; delay = 4000; app.innerHTML = '<main><p class="empty">讀取中</p></main>';
   await poll();
+  if (doc) backfill();
   if (doc && incoming) { const t = incoming; openItem(newItem(current), true); incoming = ''; smart(t); }
 }
 addEventListener('hashchange', route); addEventListener('popstate', () => { if (!location.hash && key) home(); });

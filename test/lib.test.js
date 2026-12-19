@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../public/lib.js';
-import { resolveMap } from '../src/worker.js';
+import { resolveMap, parseEmbed } from '../src/worker.js';
 const base = () => ({ meta: L.cleanMeta({ title: '台北', start: '2026-12-25', days: 4, cur: 'TWD' }), people: ['A', 'B', 'C'], items: [] });
 const put = (id, set, x = {}) => ({ t: 'put', id, create: true, set, ...x });
 
@@ -47,4 +47,28 @@ test('分帳總和不差一毛，港幣台幣可分開或合併', () => {
   d = L.applyOps(d, [{ t: 'meta', set: { rates: { HKD: 4 } } }]); s = L.settle(d); assert.equal(s.length, 1); assert.equal(s[0].total, 700);
   assert.throws(() => L.applyOps(d, [{ t: 'delP', name: 'A' }]), /已登記/);
   assert.deepEqual(L.applyOps(d, [{ t: 'meta', set: { cur: 'HKD' } }]).meta.rates, {});
+});
+test('少了開頭的地圖連結也認得，不會變成店名', () => {
+  for (const t of ['ttps://maps.app.goo.gl/BEAVSLxEEhnW6uoQA', 'maps.app.goo.gl/BEAVSLxEEhnW6uoQA', 'https://maps.app.goo.gl/BEAVSLxEEhnW6uoQA']) {
+    const [p] = L.parsePaste(t); assert.deepEqual([p.name, p.url, p.short], ['', 'https://maps.app.goo.gl/BEAVSLxEEhnW6uoQA', true]);
+  }
+  assert.equal(L.hasLink('太平山'), false); assert.equal(L.hasLink('https://www.google.com/maps/place/x'), true);
+  assert.deepEqual(L.splitPlace('105臺北市松山區南京東路四段133巷4弄6號招治飯店1樓'), { name: '招治飯店', place: '105臺北市松山區南京東路四段133巷4弄6號1樓' });
+});
+test('只有店名的連結會再查地址，查不到就退回店名', async () => {
+  const long = 'https://www.google.com/maps/place/ABC/@1.5,2.5,17z/data=!1s0x3442ab4a339baeb3:0x630db351b99a94b8';
+  const html = 'initEmbed([["0x3442ab4a339baeb3:0x630db351b99a94b8","x",[25.05,121.55],"7137558148039742648"],"招治\\u0026飯店",["105台灣臺北市松山區4弄6號","1樓"],4.3]';
+  assert.equal(L.placeId(long), '7137558148039742648');
+  const p = await resolveMap(long, async u => { assert.match(u, /cid=7137558148039742648/); return new Response(html); });
+  assert.deepEqual(p, { name: '招治&飯店', place: '105臺北市松山區4弄6號1樓', lat: 25.05, lng: 121.55 });
+  assert.equal((await resolveMap(long, async () => new Response('變了'))).name, 'ABC');
+  assert.equal(parseEmbed(''), null);
+});
+test('同時段分頭行動', () => {
+  const it = (id, time, end, ...names) => ({ id, time, end, guests: names.map(name => ({ name, count: 1 })) });
+  const g = L.groupItems([it('a', '14:00', '16:00', 'A'), it('x', '', '', 'A'), it('b', '14:30', '', 'B'), it('c', '16:00', '17:00', 'A', 'B')]);
+  assert.deepEqual(g.map(x => x.items.map(i => i.id)), [['a', 'b'], ['x'], ['c']]); assert.equal(L.groupTitle(g[0]), '14:00–16:00 分頭行動');
+  const c = L.groupItems([it('a', '18:00', '20:00', 'A', 'B'), it('b', '19:00', '', 'B')])[0]; assert.deepEqual(c.clash, ['B']); assert.match(L.groupTitle(c), /時間重疊/);
+  assert.equal(L.groupItems([it('a', '23:00', '01:00'), it('b', '00:30', '')]).length, 1);
+  assert.ok(L.badEnd(it('a', '14:00', '13:00'))); assert.ok(!L.badEnd(it('a', '23:00', '01:00'))); assert.ok(!L.badEnd({ time: '14:00' }));
 });

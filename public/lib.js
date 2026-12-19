@@ -24,6 +24,37 @@ export function beforeId(items, it) {
   return items.find(x => x.id !== it.id && x.day === it.day && x.slot === it.slot && x.time && clock(x.time) > clock(it.time))?.id ?? null;
 }
 
+// 活動的起訖分鐘；沒填結束就當成一個時間點
+function span(it) {
+  const s = clock(it.time); let e = it.end ? clock(it.end) : s;
+  if (e < s && s >= 1440) e += 1440;
+  return [s, Math.max(s, e)];
+}
+export const badEnd = it => !!(it.time && it.end) && span(it)[1] <= span(it)[0];
+const overlaps = (a, b) => { const [s, e] = span(a), [x, y] = span(b); return s === x || (s < y && x < e); };
+export const headcount = it => it.guests.reduce((a, g) => a + g.count, 0);
+export const guestText = it => it.guests.map(g => g.name + (g.count > 1 ? `（${g.count} 人）` : '')).join('、');
+// 時間有重疊的活動併成一組顯示。clash 是同一時間被排了兩個活動的人
+export function groupItems(items) {
+  const out = [];
+  for (const it of items) {
+    const hits = it.time ? out.filter(g => g.items.some(x => x.time && overlaps(x, it))) : [];
+    if (!hits.length) { out.push({ items: [it] }); continue; }
+    for (const g of hits.slice(1)) { hits[0].items.push(...g.items); out.splice(out.indexOf(g), 1); }
+    hits[0].items.push(it);
+  }
+  for (const g of out) {
+    g.clash = [];
+    if (g.items.length < 2) continue;
+    g.items.sort((a, b) => span(a)[0] - span(b)[0]);
+    const last = g.items.reduce((a, b) => (span(b)[1] > span(a)[1] ? b : a));
+    g.label = g.items[0].time + (last.end ? `–${last.end}` : '');
+    g.items.forEach((a, i) => g.items.slice(i + 1).forEach(b => { if (overlaps(a, b)) for (const p of a.guests) if (b.guests.some(q => q.name === p.name) && !g.clash.includes(p.name)) g.clash.push(p.name); }));
+  }
+  return out;
+}
+export const groupTitle = g => `${g.label} ${g.clash.length ? '時間重疊' : '分頭行動'}`;
+
 // ---- 資料清理 ----
 export function cleanMeta(m, old = {}) {
   const x = { ...old, ...m };
@@ -52,9 +83,10 @@ export function cleanBill(b) {
   if (!ID.test(b?.id) || !payer || !(amount > 0) || amount > 99999999) throw new Error('費用資料不完整');
   return { id: b.id, payer, amount, cur, photo: /^[a-f0-9]{32}$/.test(b.photo) ? b.photo : '' };
 }
+const cleanTime = v => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '');
 const FIELDS = {
   name: v => str(v, 100), place: v => str(v, 160), note: v => str(v, 500), url: v => (v ? httpsUrl(v) : ''),
-  time: v => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : ''), slot: v => (SLOTS.some(s => s[0] === v) ? v : ''),
+  time: cleanTime, end: cleanTime, slot: v => (SLOTS.some(s => s[0] === v) ? v : ''),
   lat: v => (v !== null && v !== '' && Math.abs(+v) <= 90 ? +v : null), lng: v => (v !== null && v !== '' && Math.abs(+v) <= 180 ? +v : null),
   guests: cleanGuests,
 };
@@ -74,7 +106,7 @@ export function applyOps(source, ops) {
         if (!op.create) throw new Error('旅伴已經刪除這個行程');
         if (!ID.test(op.id)) throw new Error('行程編號不正確');
         if (doc.items.length >= 300) throw new Error('行程最多 300 個');
-        it = { id: op.id, day: -1, slot: '', time: '', name: '', place: '', url: '', lat: null, lng: null, note: '', guests: [], bills: [] };
+        it = { id: op.id, day: -1, slot: '', time: '', end: '', name: '', place: '', url: '', lat: null, lng: null, note: '', guests: [], bills: [] };
         if (Array.isArray(op.set?.bills)) it.bills = op.set.bills.slice(0, 30).map(cleanBill);
         doc.items.push(it);
       }
@@ -145,7 +177,11 @@ const COORD = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*\+?(-?\d{1,3}(?:\.\d+)?)\s*$/;
 export function splitPlace(q) {
   q = q.replace(/\s+/g, ' ').trim();
   const cjk = q.match(/^((?:\d{3,6})?\s*\S{2,}?(?:市|縣|區|香港|九龍|新界|澳門|路|街|道).*?\d+(?:-\d+)?(?:之\d+)?號(?:\d+樓(?:之\d+)?|\d+[Ff]|地下|地舖|地鋪)?)\s*(.{2,})$/);
-  if (cjk) return { name: cjk[2].trim(), place: cjk[1].trim() };
+  if (cjk) {
+    // iPhone 會把樓層排在店名後面：「…6號招治飯店1樓」
+    const floor = cjk[2].match(/^(.{2,}?)\s*((?:地下)?[\dB]+(?:樓(?:之\d+)?|[Ff]))$/);
+    return floor ? { name: floor[1], place: cjk[1].trim() + floor[2] } : { name: cjk[2].trim(), place: cjk[1].trim() };
+  }
   const at = q.search(/[,，]/);
   if (at > 1) return { name: q.slice(0, at).trim(), place: q.slice(at + 1).trim() };
   return { name: q, place: '' };
@@ -169,8 +205,19 @@ export function parseMapUrl(href) {
   if (u.searchParams.get('address')) out.place = u.searchParams.get('address');
   return out;
 }
+// 地圖網址裡的店家編號，可用來查完整地址
+export function placeId(href) {
+  const m = href.match(/0x[0-9a-f]+(?::|%3A)(0x[0-9a-f]{1,16})(?![0-9a-f])/i);
+  if (m) return BigInt(m[1]).toString();
+  return href.match(/[?&]cid=(\d{1,20})(?:&|$)/)?.[1] || '';
+}
+// 複製時少了開頭（ttps://…）或沒有 https:// 的地圖連結，先補回來
+export const fixLinks = t => t.replace(/(?<![a-z])(?:h?t?t?ps?:\/\/)(?=[^\s/])/gi, m => (/^https?:/i.test(m) ? m : 'https://'))
+  .replace(/(?<![\w/.:-])(?=(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.)?google\.[a-z.]{2,6}\/maps)\/[\w-]{4,})/gi, 'https://');
+export const hasLink = t => /https?:\/\/\S{6,}/.test(fixLinks(t));
 // 貼上的文字 → 一或多個地點。支援「店名＋地址＋連結」、純連結、一行一個店名
-export function parsePaste(text) {
+export function parsePaste(raw) {
+  const text = fixLinks(raw);
   const out = []; let last = 0;
   const lines = s => s.split(/\n+/).map(x => x.replace(/^[\s•・\-–—*]+|[\s:：]+$/g, '').trim()).filter(Boolean);
   for (const m of text.matchAll(/https?:\/\/[^\s<>"'，。）】]+/g)) {
@@ -200,4 +247,5 @@ export const when = it => it.time || SLOTS.find(s => s[0] === it.slot)[1];
 export const whenPublic = it => (it.time || it.slot ? when(it) : '');
 export const dayText = items => items.map(i => `${whenPublic(i)} ${i.name}`.trim()).join('、');
 // 分享內容的指紋：行程改過就不再顯示舊圖
-export const daySignature = (doc, day, notes) => JSON.stringify([doc.meta.title, doc.meta.start, doc.meta.area, notes, dayItems(doc, day).map(i => [i.slot, i.time, i.name, i.place, notes ? i.note : ''])]);
+// show：1 附備註、2 附出席名單，可相加
+export const daySignature = (doc, day, show) => JSON.stringify([doc.meta.title, doc.meta.start, doc.meta.area, show, dayItems(doc, day).map(i => [i.slot, i.time, i.end || '', i.name, i.place, show & 1 ? i.note : '', show & 2 ? guestText(i) : headcount(i)])]);

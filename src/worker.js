@@ -1,4 +1,4 @@
-import { applyOps, cleanMeta, parseMapUrl, isGoogle, isShort, daySignature } from '../public/lib.js';
+import { applyOps, cleanMeta, parseMapUrl, isGoogle, isShort, placeId, daySignature } from '../public/lib.js';
 import { sharePage, gonePage } from './share.js';
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -46,6 +46,28 @@ async function write(env, id, ops) {
   throw new Oops('旅伴正在同時編輯，請再按一次', 409);
 }
 
+const ASK = { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'zh-TW,zh;q=0.9' } };
+// Google 免金鑰的嵌入地圖頁帶有店名、地址、座標。格式沒有公開保證，讀不到就回 null
+export function parseEmbed(html) {
+  const m = html.match(/\["0x[0-9a-f]+:0x[0-9a-f]+","(?:[^"\\]|\\.)*",\[(-?[\d.]+),(-?[\d.]+)\],"\d+"\],("(?:[^"\\]|\\.)*"),(\[(?:"(?:[^"\\]|\\.)*",?)*\])/);
+  if (!m) return null;
+  try {
+    const parts = JSON.parse(m[4]), cjk = /[\u4e00-\u9fff]/.test(parts.join(''));
+    const place = parts.join(cjk ? '' : ', ').replace(/^(\d{3,6})?(?:台灣|臺灣)/, '$1').replace(/^香港(?=香港|九龍|新界)/, '');
+    return { name: JSON.parse(m[3]), place, lat: +m[1], lng: +m[2] };
+  } catch { return null; }
+}
+async function placeDetail(id, get) {
+  let url = new URL(`https://www.google.com/maps?cid=${id}&output=embed&hl=zh-TW`);
+  for (let hop = 0; hop < 3; hop++) {
+    const res = await get(url.href, { ...ASK, redirect: 'manual', signal: AbortSignal.timeout(5000) }), to = res.headers.get('location');
+    if (!to) return res.ok ? parseEmbed(await res.text()) : null;
+    await res.body?.cancel();
+    url = new URL(to, url);
+    if (url.protocol !== 'https:' || !isGoogle(url.hostname)) return null;
+  }
+  return null;
+}
 // 只跟著 Google 自家網址走，避免被拿來讀取其他網站
 export async function resolveMap(href, get = fetch) {
   let url;
@@ -54,9 +76,9 @@ export async function resolveMap(href, get = fetch) {
   for (let hop = 0; hop < 6 && ok(url); hop++) {
     const next = url.searchParams.get('continue');
     if (next && (url.hostname.startsWith('consent.') || url.pathname.startsWith('/sorry'))) { try { url = new URL(next); } catch { return null; } continue; }
-    const hit = isGoogle(url.hostname) && parseMapUrl(url.href);
-    if (hit && (hit.name || hit.lat !== null)) return hit;
-    const res = await get(url.href, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'zh-TW,zh;q=0.9' } });
+    const hit = isGoogle(url.hostname) && parseMapUrl(url.href), id = isGoogle(url.hostname) && placeId(url.href);
+    if (id || (hit && (hit.name || hit.lat !== null))) return (id && await placeDetail(id, get).catch(() => null)) || (hit && (hit.name || hit.lat !== null) ? hit : null);
+    const res = await get(url.href, { ...ASK, redirect: 'manual', signal: AbortSignal.timeout(5000) });
     const to = res.headers.get('location');
     await res.body?.cancel();
     if (!to) return null;
@@ -109,9 +131,9 @@ async function api(req, env, url) {
       const b = await body(req, 1800000);
       const n = b.byteLength > 8 ? new DataView(b).getUint32(0) : 0, card = b.slice(4, 4 + n), long = b.slice(4 + n);
       if (!n || !isJpeg(card) || !isJpeg(long)) throw new Oops('預覽圖產生失敗，請再試一次');
-      const notes = url.searchParams.get('notes') === '1', ver = Date.now();
+      const show = Number(url.searchParams.get('notes')) & 3, ver = Date.now();
       const token = await env.DB.prepare('INSERT INTO shares (token, trip, day, notes, sig, card, long, ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (trip, day) DO UPDATE SET notes = excluded.notes, sig = excluded.sig, card = excluded.card, long = excluded.long, ver = excluded.ver RETURNING token')
-        .bind(hex(10), id, day, +notes, await sha(daySignature(doc, day, notes)), card, long, ver).first('token');
+        .bind(hex(10), id, day, show, await sha(daySignature(doc, day, show)), card, long, ver).first('token');
       return json({ token, ver });
     }
   }
@@ -126,7 +148,7 @@ async function share(env, url) {
   }
   const s = token && await env.DB.prepare('SELECT s.day, s.notes, s.sig, s.ver, t.doc FROM shares s JOIN trips t ON t.id = s.trip WHERE s.token = ?').bind(token).first();
   const doc = s && JSON.parse(s.doc), ok = s && s.day < doc.meta.days;
-  const html = ok ? sharePage({ doc, day: s.day, notes: !!s.notes, token, ver: s.ver, origin: url.origin, fresh: s.sig === await sha(daySignature(doc, s.day, !!s.notes)) }) : gonePage();
+  const html = ok ? sharePage({ doc, day: s.day, show: s.notes, token, ver: s.ver, origin: url.origin, fresh: s.sig === await sha(daySignature(doc, s.day, s.notes)) }) : gonePage();
   return new Response(html, { status: ok ? 200 : 404, headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
