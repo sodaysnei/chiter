@@ -1,8 +1,8 @@
-// 整合測試：先 npm run dev，再 node test/api.mjs
+// 整合測試：先 npm run dev，再 node test/api.mjs（BASE 可指定其他網址）
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
-const B = 'http://localhost:8799', J = { 'Content-Type': 'application/json' };
+const B = process.env.BASE || 'http://localhost:8799', J = { 'Content-Type': 'application/json' };
 const mk = async () => (await (await fetch(B + '/api/trips', { method: 'POST', headers: J, body: JSON.stringify({ title: '測試<script>', start: '2026-12-25', days: 2, cur: 'HKD' }) })).json()).key;
 const key = await mk(), H = { ...J, 'x-trip-key': key }, call = (m, p, b, h = H) => fetch(B + p, { method: m, headers: h, body: b });
 const ops = o => call('POST', '/api/ops', JSON.stringify({ ops: o })), get = async () => (await call('GET', '/api/trip')).json();
